@@ -558,15 +558,20 @@ function spreadEven(
 }
 
 // Full, uncaptioned Fit and Oval layouts. Captions have their own rectangle-based clearance.
-function finishBodies(boxes: Map<number, Box>, birds: PackBird[], W: number, H: number, hole: Hole, oval: boolean, wide = false) {
+function finishBodies(boxes: Map<number, Box>, birds: PackBird[], W: number, H: number, hole: Hole, oval: boolean, wide = false, known?: UnitMasks) {
   if (birds.length < SMALL_GROUP || W * H > 8_000_000) return boxes
+  const cornerRoom = Math.sqrt(W * H / birds.length)
   const ordered = [...birds].sort((a, b) => a.id - b.id)
   const raster = ordered.map(b => {
     const [x, y, w, h] = boxes.get(b.id)!
-    const core = coreMask(b.mask, w, h, 1, GAP), test = cellMask(b.mask, w, h, 1, GAP)
-    return { x: Math.round(x) - GAP, y: Math.round(y) - GAP, core, test, stamp: wide ? test : core }
+    const masks = known?.get(b.id)
+    const core = masks?.s ?? coreMask(b.mask, w, h, 1, GAP), test = masks?.m ?? cellMask(b.mask, w, h, 1, GAP)
+    // Fit deliberately lines the corners; keep the birds already occupying that space.
+    const edgeX = Math.min(x, W - x - w), edgeY = Math.min(y, H - y - h)
+    const fixed = !oval && (Math.min(edgeX, edgeY) <= TRIM_PAD + GAP || Math.max(edgeX, edgeY) < cornerRoom)
+    return { x: Math.round(x) - GAP, y: Math.round(y) - GAP, core, test, stamp: wide ? test : core, fixed }
   })
-  balanceBodies(raster, blankGrid(W, H, 1, hole, oval))
+  balanceBodies(raster, blankGrid(W, H, 1, hole, oval), wide ? 2 * GAP : GAP)
   for (let i = 0; i < ordered.length; i++) {
     const id = ordered[i].id, [, , w, h] = boxes.get(id)!
     boxes.set(id, [raster[i].x + GAP, raster[i].y + GAP, w, h])
@@ -834,11 +839,11 @@ export function packBest(
   got ??= fallback(W, H)
   const packed = boxesOf(got.packed, W, H)
   const full = !targets && !captions && mode === 'even'
-  if (full && oval) finishBodies(packed, birds, W, H, hole, true, !dense)
+  if (full && oval) finishBodies(packed, birds, W, H, hole, true, !dense, unitMasks)
   const t = trimToContent(packed, W, H)
   // Fit's full collage lines its outer birds up along the trimmed stage's edges, as a share image's frame (spreadEven).
   const lined = shape === 'rect' && mode === 'even' && !targets ? lineEdges(t.boxes, birds, t.W, t.H, hole, captions, !dense, unitMasks) : t.boxes
-  if (full && shape === 'rect') finishBodies(lined, birds, t.W, t.H, hole, false, !dense)
+  if (full && shape === 'rect') finishBodies(lined, birds, t.W, t.H, hole, false, !dense, unitMasks)
   return { base: got.base, W: t.W, H: t.H, boxes: lined }
 }
 

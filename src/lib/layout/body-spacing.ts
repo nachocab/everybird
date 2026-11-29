@@ -2,7 +2,7 @@
 // space; every silhouette pixel still counts for clearance and neighbour distance.
 import { Grid, type CellMask } from './grid'
 
-export type SpacingBird = { x: number; y: number; core: CellMask; test: CellMask; stamp: CellMask }
+export type SpacingBird = { x: number; y: number; core: CellMask; test: CellMask; stamp: CellMask; fixed?: boolean }
 
 type Point = { x: number; y: number }
 type Link = { other: number; dx: number; dy: number; squared: number }
@@ -101,13 +101,13 @@ function translations(birds: SpacingBird[], bodies: Point[][], walls: Grid, stri
 }
 
 /** Mutates only the integer origins, in caller-supplied stable order. */
-export function balanceBodies(birds: SpacingBird[], walls: Grid) {
+export function balanceBodies(birds: SpacingBird[], walls: Grid, includedClearance = 0) {
   if (birds.length < 2) return
   const area = walls.gw * walls.gh
   // Bound the additional working set (the owner raster uses four bytes per unit).
   if (area > 8_000_000) return
   const pitch = Math.sqrt(area / birds.length)
-  const stride = Math.max(1, Math.round(pitch / 14), Math.ceil(Math.sqrt(area / 250_000)))
+  const stride = Math.max(1, Math.round(pitch / 14), Math.ceil(Math.sqrt(area / 64_000)))
   const occupied = new Grid(walls.gw, walls.gh, 1)
   occupied.bits.set(walls.bits)
   for (const b of birds) {
@@ -120,6 +120,10 @@ export function balanceBodies(birds: SpacingBird[], walls: Grid) {
   // If a sparse layout has no neighbour within budget, preserve its existing pack.
   const links = neighbourLinks(shapes.map(s => s.edge), owners, walls.gw, Math.min(64, Math.ceil(pitch)))
   if (!links) return
+  // The first link owned or received may belong to another bird. The smallest
+  // incident distance is the bird's own original nearest distance.
+  const initialGaps = links.map(ls => Math.sqrt(Math.min(...ls.map(l => l.squared)))).sort((a, b) => a - b)
+  const extraGap = Math.max(0, Math.round(initialGaps[initialGaps.length >> 1]) - includedClearance)
   const origins = birds.map(({ x, y }) => ({ x, y }))
   const bodies = shapes.map(s => s.body)
   for (let round = 0; round < 6; round++) {
@@ -128,7 +132,7 @@ export function balanceBodies(birds: SpacingBird[], walls: Grid) {
     for (let k = 0; k < birds.length; k++) {
       const i = round % 2 ? birds.length - 1 - k : k
       const b = birds[i], v = votes[i], origin = origins[i]
-      if (!v.n) continue
+      if (b.fixed || !v.n) continue
       occupied.clear(b.stamp, b.x, b.y)
       const dx = v.x / v.n, dy = v.y / v.n
       let best = squared(dx, dy), bx = b.x, by = b.y
@@ -146,6 +150,12 @@ export function balanceBodies(birds: SpacingBird[], walls: Grid) {
               l.dy + y - origin.y - (birds[j].y - origins[j].y)) <= l.squared
           })
           if (!keepsLinks || occupied.collides(b.test, x, y)) continue
+          // A spread export can have generous spacing. Keep a little more room
+          // around new positions so many closer pairs do not bunch at the minimum.
+          if (extraGap && (x < extraGap || y < extraGap || x + b.test.pw + extraGap > walls.gw ||
+            y + b.test.ph + extraGap > walls.gh || occupied.collides(b.test, x - extraGap, y) ||
+            occupied.collides(b.test, x + extraGap, y) || occupied.collides(b.test, x, y - extraGap) ||
+            occupied.collides(b.test, x, y + extraGap))) continue
           best = score; bx = x; by = y
         }
       }
